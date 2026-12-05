@@ -1,62 +1,75 @@
-from fastapi import FastAPI
-from pydantic import BaseModel
+import os
 import pickle
+
 import pandas as pd
-import shap
-import numpy as np
+from fastapi import FastAPI
+from pydantic import create_model
 
-app=FastAPI()
+app = FastAPI()
 
-df = pd.read_csv('dataset/telecom_churn.csv')
+MODEL_PATH = os.getenv("MODEL_PATH", "model/cox_model.pkl")
+DATA_PATH = os.getenv("DATA_PATH", "dataset/telecom_churn.csv")
 
-with open('model/cox_model.pkl', 'rb') as f:
-    model=pickle.load(f)
-background_data = pd.read_csv('dataset/telecom_churn.csv')[list(model.params_.index)]
-explainer = shap.Explainer(model.predict_partial_hazard, background_data, algorithm='exact')
+with open(MODEL_PATH, "rb") as f:
+    model = pickle.load(f)
 
-class Customer(BaseModel):
-    ContractRenewal: int
-    CustServCalls: int
-    DayMins: float
-    OverageFee: float
-    MonthlyCharge: float
+FEATURES = list(model.params_.index)
+df = pd.read_csv(DATA_PATH)
+background_data = df[FEATURES]
+
+# Request schema is built from the trained model's features, so retraining on a
+# different feature set needs no code changes. Integer columns stay int-validated.
+Customer = create_model(
+    "Customer",
+    **{
+        f: (int if pd.api.types.is_integer_dtype(df[f]) else float, ...)
+        for f in FEATURES
+    },
+)
+
+# Cox PH is linear in log-hazard: log h(t|x) = log h0(t) + beta . x.
+# For a linear model, exact SHAP values are closed-form:
+#   phi_j = beta_j * (x_j - E[x_j])
+# with base value E[log partial hazard] over the background data.
+BETA = model.params_
+BACKGROUND_MEAN = background_data.mean()
+BASE_VALUE = float(model.predict_log_partial_hazard(background_data).mean())
+
 
 @app.post("/predict")
-def predict(customer:Customer):
-    data=pd.DataFrame([customer.model_dump()])
-    survival=model.predict_survival_function(data)
+def predict(customer: Customer):
+    data = pd.DataFrame([customer.model_dump()])[FEATURES]
+    survival = model.predict_survival_function(data)
     times = survival.index.tolist()
     probs = survival.iloc[:, 0].tolist()
-    
+
     return {"times": times, "survival_probabilities": probs}
+
 
 @app.get("/features")
 def get_features():
-    return {'features': list(model.params_.index)}
+    return {"features": FEATURES}
+
 
 @app.get("/feature_metadata")
 def get_feature_metadata():
     metadata = {}
-    for feature in model.params_.index:
-        unique_vals = df[feature].nunique()
-        if unique_vals == 2:
+    for feature in FEATURES:
+        if df[feature].nunique() == 2:
             metadata[feature] = {"type": "binary"}
-        elif df[feature].dtype == 'int64':
-            metadata[feature] = {
-                "type": "integer"
-            }
+        elif pd.api.types.is_integer_dtype(df[feature]):
+            metadata[feature] = {"type": "integer"}
         else:
-            metadata[feature] = {
-                "type": "float"
-            }
+            metadata[feature] = {"type": "float"}
     return metadata
+
 
 @app.post("/explain")
 def explain(customer: Customer):
-    data = pd.DataFrame([customer.model_dump()])
-    shap_values = explainer(data)
+    x = pd.Series(customer.model_dump())[FEATURES]
+    shap_values = BETA * (x - BACKGROUND_MEAN)
     return {
-        "features": list(model.params_.index),
-        "shap_values": shap_values.values[0].tolist(),
-        "base_value": float(shap_values.base_values[0])
+        "features": FEATURES,
+        "shap_values": shap_values.tolist(),
+        "base_value": BASE_VALUE,
     }

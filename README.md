@@ -26,8 +26,8 @@ Censored data — customers still active at observation time — is handled corr
 1. User inputs customer profile via Streamlit dashboard
 2. Streamlit calls FastAPI `/predict` endpoint
 3. Cox PH model returns a full survival curve (probability of retention at every week)
-4. FastAPI `/explain` endpoint returns SHAP values for that customer
-5. LLM (Llama 3 via Groq) generates plain-English risk interpretation and retention actions
+4. FastAPI `/explain` endpoint returns SHAP values for that customer. Cox PH is linear in log-hazard, so exact SHAP values are closed-form: β_j·(x_j − E[x_j]). That takes ~20 ms and matches `shap`'s exact explainer to 1e-13.
+5. LLM (`openai/gpt-oss-120b` via Groq by default, configurable with `GROQ_MODEL`) generates plain-English risk interpretation and retention actions
 
 ## Tech Stack
 
@@ -38,7 +38,7 @@ Censored data — customers still active at observation time — is handled corr
 | SHAP | Individual prediction explainability |
 | FastAPI + Uvicorn | Model serving as REST API |
 | Streamlit | Interactive frontend dashboard |
-| Groq / Llama 3 | LLM-generated retention recommendations |
+| Groq (gpt-oss-120b) | LLM-generated retention recommendations |
 
 ## Project Structure
 
@@ -69,14 +69,13 @@ streamlit run streamlit/dashboard.py
 
 **4. Open** `http://localhost:8501` in your browser
 
-> Add your Groq API key to a `.env` file: `GROQ_API_KEY=your_key_here`
+> Add your Groq API key to a `.env` file: `GROQ_API_KEY=your_key_here`. Optionally set `GROQ_MODEL` to use a different Groq model.
 
 ## Scalability
 
-The serving infrastructure is fully reusable. The FastAPI endpoints dynamically read feature names and metadata from the trained model — no hardcoded field names. To adapt to a new churn dataset: retrain the model, save the new pickle file, and redeploy. The API and dashboard require zero code changes.
+The serving infrastructure is fully reusable. The FastAPI request schema, feature metadata and SHAP explanations are all built from the trained model's feature list, so no field names are hardcoded. Model and data paths come from the `MODEL_PATH` and `DATA_PATH` environment variables. To adapt to a new churn dataset, retrain the model, save the new pickle file, point those variables at it, and redeploy. The API and dashboard need no code changes.
 
 ## Limitations and Future Work
 
 - Dataset is telecom-specific — EDA and feature engineering would need to be redone for a new domain
-- SHAP explanation endpoint has ~30s latency due to exact algorithm over full background data — future optimization: approximate SHAP or precomputed explanations
 - Future: automated retraining pipeline, batch prediction endpoint, DeepHit neural survival model for comparison

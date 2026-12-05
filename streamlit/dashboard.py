@@ -17,6 +17,7 @@ metadata = requests.get("http://127.0.0.1:8000/feature_metadata").json()
 
 load_dotenv()
 client=Groq(api_key=os.getenv("GROQ_API_KEY"))
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 inputs = {}
 for feature, meta in metadata.items():
@@ -74,7 +75,7 @@ if st.button("Predict Survival"):
 
     summary_prompt = f"""
     You are a customer retention analyst. A customer has the following profile:
-    {dict(zip(shap_response['features'], inputs))}
+    {inputs}
 
     The top risk drivers for this customer ranked by importance:
     {sorted(dict(zip(shap_response['features'], shap_response['shap_values'])).items(), key=lambda x: abs(x[1]), reverse=True)}
@@ -90,7 +91,7 @@ if st.button("Predict Survival"):
     """
 
     completion = client.chat.completions.create(
-    model="llama-3.3-70b-versatile",
+    model=GROQ_MODEL,
     messages=[{"role": "user", "content": summary_prompt}])
 
     st.write(completion.choices[0].message.content)
